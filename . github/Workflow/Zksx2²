@@ -1,0 +1,53 @@
+name: Compilar ZKSX2
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "generate = APK instrumentado, optimize = APK con PGO"
+        type: choice
+        options: [optimize, generate]
+        default: optimize
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # ... (checkout, shaderc, java, NDK, rust: igual que el tuyo)
+
+      - name: Aplicar cambios de ZKSX2
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def cambiar(ruta, viejo, nuevo):
+              p = Path('platforms/android/app') / ruta
+              t = p.read_text(encoding='utf-8')
+              assert viejo in t, f'No se encontró en {ruta}: {viejo}'
+              p.write_text(t.replace(viejo, nuevo, 1), encoding='utf-8')
+
+          cambiar('src/main/res/values/strings.xml', '>ARMSX2</string>', '>ZKSX2</string>')
+          cambiar('src/main/java/com/armsx2/config/ConfigStore.kt',
+                  'val defaults = Settings()\n        return if',
+                  'val defaults = Settings.lowEndPreset(Settings())\n        return if')
+          cambiar('build.gradle.kts', '"IN_APP_UPDATER", "true"', '"IN_APP_UPDATER", "false"')
+          PY
+
+      - name: Verificar perfil PGO
+        if: inputs.modo == 'optimize'
+        run: |
+          test -s platforms/android/pgo/armsx2.profdata || {
+            echo "::error::Falta platforms/android/pgo/armsx2.profdata. Corre primero el modo 'generate'."; exit 1; }
+
+      - name: Compilar APK
+        working-directory: platforms/android
+        run: |
+          chmod +x gradlew
+          EXTRA=""
+          if [ "${{ inputs.modo }}" = "optimize" ]; then
+            EXTRA="-Parmsx2.pgoProfile=$GITHUB_WORKSPACE/platforms/android/pgo/armsx2.profdata"
+          fi
+          ./gradlew :app:assembleGithubRelease --stacktrace \
+            -Parmsx2.applicationId=com.zksx2 \
+            -Parmsx2.versionName=1.0 \
+            -Parmsx2.marchExtra="-moutline-atomics -mcpu=native" \
+            -Parmsx2.pgo=${{ inputs.modo }} $EXTRA
